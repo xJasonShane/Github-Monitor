@@ -20,12 +20,12 @@
     "@modelcontextprotocol/server": "2.4.0",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/ext-apps": "2.0.3",
-    "zod": "4.2.0",
+    "zod": "4.6.6",
     "@byted-trae/trae-app-kit": "0.1.0"
   },
   "devDependencies": {
-    "@typescript-eslint/parser": "7.18.0",
-    "eslint": "8.57.1",
+    "@typescript-eslint/parser": "8.76.0",
+    "eslint": "10.17.0",
     "@types/node": "20.19.43",
     "typescript": "7.0.2",
     "@byted-trae/trae-app-tools": "0.1.1"
