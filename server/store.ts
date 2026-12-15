@@ -158,7 +158,7 @@ export async function getDashboard(user: { uid: string; nickname?: string; avata
   const pausedCount = repos.filter((repo) => repo.paused).length;
 
   const daily: Array<{ day: string; count: number }> = [];
-  for (let index = 6; index >= 0; index -= 1) {
+  for (let index = 29; index >= 0; index -= 1) {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     start.setDate(start.getDate() - index);

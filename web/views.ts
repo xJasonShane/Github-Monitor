@@ -33,10 +33,13 @@ export interface PreviewState {
   data: RepoLookup | null;
 }
 
+export type RhythmRange = 7 | 30;
+
 export interface UiState {
   route: Route;
   feed: FeedFilter;
   repo: RepoFilter;
+  rhythm: RhythmRange;
   search: string;
   drawerId: number | null;
   addOpen: boolean;
@@ -48,6 +51,7 @@ export interface UiState {
   paletteOpen: boolean;
   paletteQuery: string;
   notifyOpen: boolean;
+  repoMenuOpen: boolean;
   navOpen: boolean;
 }
 
@@ -56,6 +60,7 @@ export function createState(): UiState {
     route: 'dashboard',
     feed: 'all',
     repo: 'all',
+    rhythm: 7,
     search: '',
     drawerId: null,
     addOpen: false,
@@ -67,6 +72,7 @@ export function createState(): UiState {
     paletteOpen: false,
     paletteQuery: '',
     notifyOpen: false,
+    repoMenuOpen: false,
     navOpen: false,
   };
 }
@@ -117,11 +123,11 @@ export function renderShell(data: Dashboard, state: UiState): string {
             ${icon('bell')}${unread > 0 ? '<i class="dot"></i>' : ''}
           </button>
           <button class="btn primary" data-action="open-add">${icon('plus')}添加仓库</button>
+          ${state.notifyOpen ? renderNotify(data) : ''}
         </div>
       </header>
       <div class="content">${routeContent(data, state)}</div>
     </div>
-    ${state.notifyOpen ? renderNotify(data) : ''}
   </div>`;
 }
 
@@ -155,7 +161,7 @@ function dashboardPage(data: Dashboard, state: UiState): string {
           : '还没有监控中的仓库，添加第一个仓库后会自动巡检它的每一次发版。'}</p>
       </div>
       <div class="page-aside">
-        <span class="sync-pill">${icon('clock')}上次同步 ${relativeTime(data.engine.last_check_at)}</span>
+        <span class="sync-pill">${icon('clock')}上次同步 <span data-relative="${escapeHtml(data.engine.last_check_at ?? '')}">${relativeTime(data.engine.last_check_at)}</span></span>
       </div>
     </div>
 
@@ -191,20 +197,14 @@ function dashboardPage(data: Dashboard, state: UiState): string {
         </div>
         <div class="engine-timer">${countdownElement(data)}</div>
         <div class="metric-foot">
-          <span>上次检查 ${relativeTime(data.engine.last_check_at)}</span>
+          <span>上次检查 <span data-relative="${escapeHtml(data.engine.last_check_at ?? '')}">${relativeTime(data.engine.last_check_at)}</span></span>
           <button data-action="check" title="立即巡检" aria-label="立即巡检">${icon('refresh')}</button>
         </div>
       </div>
     </div>
 
-    <div class="split">
-      <div>
-        ${feedSection(data, state)}
-      </div>
-      <aside class="aside">
-        ${repoAside(data)}
-        ${rhythmCard(data)}
-      </aside>
+    <div class="dashboard-feed">
+      ${feedSection(data, state)}
     </div>`;
 }
 
@@ -253,44 +253,83 @@ function feedSection(data: Dashboard, state: UiState): string {
     ${body}`;
 }
 
-function repoAside(data: Dashboard): string {
-  const rows = data.repos
-    .map(
-      (repo) => `
-    <div class="repo-line ${repo.paused ? 'paused' : ''}">
-      ${repoAvatar(repo.avatar_url, repo.full_name.split('/')[1] ?? repo.full_name)}
-      <div>
-        <b>${escapeHtml(repo.full_name)}</b>
-        <small>${repo.latest ? escapeHtml(repo.latest.tag) : '暂无版本'}${repo.paused ? ' · 已暂停' : ''} · ${relativeTime(repo.last_checked_at)}</small>
-      </div>
-      <button class="menu" data-action="open-release-repo" data-repo="${escapeHtml(repo.full_name)}" aria-label="查看最新版本">${icon('dots')}</button>
-    </div>`,
-    )
-    .join('');
-  return `
-  <div class="aside-card">
-    <div class="aside-head">
-      <h3>监控中的仓库</h3><span class="count">${data.stats.repo_count}</span>
-      <button class="add" data-action="open-add" aria-label="添加仓库">${icon('plus')}</button>
+interface RhythmDay {
+  key: string;
+  count: number;
+  weekday: string;
+  date: string;
+  today: boolean;
+}
+
+function rhythmSeries(data: Dashboard, range: RhythmRange): {
+  days: RhythmDay[];
+  peak: number;
+  total: number;
+  peakLabel: string;
+  delta: number | null;
+} {
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const today = dayKey(new Date().toISOString());
+  const window = data.daily.slice(-range);
+  const previous = data.daily.slice(-range * 2, -range);
+  const days = window.map<RhythmDay>((item) => {
+    const date = new Date(`${item.day}T00:00:00`);
+    return {
+      key: item.day,
+      count: item.count,
+      weekday: weekdays[date.getDay()],
+      date: `${date.getMonth() + 1}/${date.getDate()}`,
+      today: item.day === today,
+    };
+  });
+  const peak = Math.max(1, ...days.map((day) => day.count));
+  const total = days.reduce((sum, day) => sum + day.count, 0);
+  const peakItem = days.find((day) => day.count === peak && peak > 0);
+  const delta = previous.length === range
+    ? total - previous.reduce((sum, day) => sum + day.count, 0)
+    : null;
+  return { days, peak, total, peakLabel: peakItem ? (range === 7 ? peakItem.weekday : peakItem.date) : '—', delta };
+}
+
+function rhythmBars(data: Dashboard, state: UiState, scale: number): string {
+  const range = state.rhythm;
+  const { days, peak } = rhythmSeries(data, range);
+  const dense = range > 7;
+  return `<div class="rhythm-chart ${dense ? 'dense' : ''}">
+    <div class="rhythm-grid">
+      ${days
+        .map(
+          (day) => `<div class="rhythm-col ${day.count > 0 ? 'has' : ''} ${day.today ? 'today' : ''}" title="${day.date} · 发布 ${day.count} 次">
+            ${dense ? '' : `<span class="rhythm-value">${day.count > 0 ? day.count : ''}</span>`}
+            <span class="rhythm-bar" style="height:${Math.max(6, Math.round((day.count / peak) * scale))}px"></span>
+            ${dense ? '' : `<span class="rhythm-day">${day.weekday}</span><span class="rhythm-date">${day.date}</span>`}
+          </div>`,
+        )
+        .join('')}
     </div>
-    ${rows || '<p style="font-size:11.5px;color:var(--soft);padding:6px 0">暂无仓库</p>'}
-    <button class="add-dash" data-action="open-add">${icon('plus')}添加监控仓库</button>
+    ${dense ? `<div class="rhythm-axis"><span>${days[0]?.date ?? ''}</span><span>${days[Math.floor(days.length / 2)]?.date ?? ''}</span><span>${days[days.length - 1]?.date ?? ''}</span></div>` : ''}
   </div>`;
 }
 
-function rhythmCard(data: Dashboard): string {
-  const max = Math.max(1, ...data.daily.map((day) => day.count));
-  const bars = data.daily
-    .map(
-      (day) => `<div class="bar"><i class="${day.count > 0 ? 'on' : ''}" style="height:${Math.max(3, Math.round((day.count / max) * 42))}px"></i><small>${day.day.slice(8)}</small></div>`,
-    )
-    .join('');
-  const total = data.daily.reduce((sum, day) => sum + day.count, 0);
+function rhythmPanel(data: Dashboard, state: UiState): string {
+  const { total, peak, peakLabel, delta } = rhythmSeries(data, state.rhythm);
+  const average = (total / state.rhythm).toFixed(1);
   return `
-  <div class="aside-card">
-    <div class="aside-head"><h3>发版节奏</h3><span class="count">${total} 次</span></div>
-    <div class="rhythm">${bars}</div>
-    <div class="rhythm-scale"><span>近 7 天</span><span>最多 ${max} 次 / 天</span></div>
+  <div class="aside-card rhythm-panel">
+    <div class="aside-head">
+      <h3>发版节奏</h3><span class="count">${total} 次</span>
+      <div class="segmented rhythm-range">
+        <button class="${state.rhythm === 7 ? 'on' : ''}" data-action="rhythm" data-value="7">7 日</button>
+        <button class="${state.rhythm === 30 ? 'on' : ''}" data-action="rhythm" data-value="30">30 日</button>
+      </div>
+    </div>
+    ${rhythmBars(data, state, 92)}
+    <div class="rhythm-stats">
+      <span>合计 <b>${total}</b> 次</span>
+      <span>日均 <b>${average}</b> 次</span>
+      <span>峰值 <b>${peak}</b> 次${peak > 0 ? ` · ${peakLabel}` : ''}</span>
+      ${delta === null ? '' : `<span>较前 ${state.rhythm} 天 <b class="${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '+' : ''}${delta}</b> 次</span>`}
+    </div>
   </div>`;
 }
 
@@ -351,12 +390,7 @@ function activityPage(data: Dashboard, state: UiState): string {
 
     <div class="filters">
       <span class="search">${icon('search')}<input type="text" data-role="search" placeholder="搜索版本、标题或仓库…" value="${escapeHtml(state.search)}"></span>
-      <span class="select">${icon('repo')}
-        <select data-role="repo">
-          <option value="all">全部仓库</option>
-          ${data.repos.map((repo) => `<option value="${escapeHtml(repo.full_name)}" ${state.search === repo.full_name ? 'selected' : ''}>${escapeHtml(repo.full_name)}</option>`).join('')}
-        </select>
-      </span>
+      ${repoSelect(data, state)}
       <div class="segmented">
         ${(['all', 'unread', 'stable', 'pre'] as FeedFilter[])
           .map((key) => {
@@ -373,8 +407,29 @@ function activityPage(data: Dashboard, state: UiState): string {
       : timeline}`;
 }
 
-/* -------------------------------------------------------------- watchlist */
+function repoSelect(data: Dashboard, state: UiState): string {
+  const selected = data.repos.find((repo) => repo.full_name === state.search.trim());
+  return `
+  <div class="select-wrap ${state.repoMenuOpen ? 'open' : ''}">
+    <button type="button" class="select" data-action="toggle-repo-menu" aria-haspopup="listbox" aria-expanded="${state.repoMenuOpen}">
+      ${icon('repo')}
+      <span class="select-label">${selected ? escapeHtml(selected.full_name) : '全部仓库'}</span>
+      <span class="chev">${icon('chevron')}</span>
+    </button>
+    ${state.repoMenuOpen
+      ? `<div class="select-menu" role="listbox">
+          <button type="button" class="select-option ${selected ? '' : 'on'}" data-action="pick-repo" data-value="all">全部仓库</button>
+          ${data.repos
+            .map(
+              (repo) => `<button type="button" class="select-option ${selected?.full_name === repo.full_name ? 'on' : ''}" data-action="pick-repo" data-value="${escapeHtml(repo.full_name)}">${escapeHtml(repo.full_name)}</button>`,
+            )
+            .join('')}
+        </div>`
+      : ''}
+  </div>`;
+}
 
+/* -------------------------------------------------------------- watchlist */
 function watchlistPage(data: Dashboard, state: UiState): string {
   const query = state.search.trim().toLowerCase();
   const repos = data.repos.filter((repo) => {
@@ -393,28 +448,23 @@ function watchlistPage(data: Dashboard, state: UiState): string {
         <h1 class="page-title">我的仓库<span class="orange">.</span></h1>
         <p class="page-sub">共 ${data.stats.repo_count} 个仓库，${live} 个正在监控${data.stats.paused_count > 0 ? `，${data.stats.paused_count} 个已暂停` : ''}。</p>
       </div>
-      <div class="page-aside">
-        <button class="btn primary" data-action="open-add">${icon('plus')}添加仓库</button>
+      <div class="page-tools">
+        <span class="search">${icon('search')}<input type="text" data-role="search" placeholder="搜索仓库名称、语言或描述…" value="${escapeHtml(state.search)}"></span>
+        <div class="segmented">
+          <button class="${state.repo === 'all' ? 'on' : ''}" data-action="repo-filter" data-value="all">全部</button>
+          <button class="${state.repo === 'live' ? 'on' : ''}" data-action="repo-filter" data-value="live">监控中<em>${live}</em></button>
+          <button class="${state.repo === 'paused' ? 'on' : ''}" data-action="repo-filter" data-value="paused">已暂停<em>${data.stats.paused_count}</em></button>
+        </div>
       </div>
     </div>
 
-    <div class="filters">
-      <span class="search">${icon('search')}<input type="text" data-role="search" placeholder="搜索仓库名称、语言或描述…" value="${escapeHtml(state.search)}"></span>
-      <div class="segmented">
-        <button class="${state.repo === 'all' ? 'on' : ''}" data-action="repo-filter" data-value="all">全部</button>
-        <button class="${state.repo === 'live' ? 'on' : ''}" data-action="repo-filter" data-value="live">监控中<em>${live}</em></button>
-        <button class="${state.repo === 'paused' ? 'on' : ''}" data-action="repo-filter" data-value="paused">已暂停<em>${data.stats.paused_count}</em></button>
-      </div>
-    </div>
-
-    ${repoCards(repos.length, cards)}
-    <div style="margin-top:16px">${rhythmCard(data)}</div>`;
+    ${rhythmPanel(data, state)}
+    ${repoCards(repos.length, cards)}`;
 }
 
 function repoCards(count: number, cards: string): string {
   if (count === 0) {
-    return `<div class="empty" style="margin-top:18px"><h3>没有匹配的仓库</h3><p>换个关键词，或添加新的监控仓库。</p>
-      <button class="btn primary" data-action="open-add">${icon('plus')}添加仓库</button></div>`;
+    return `<div class="empty" style="margin-top:18px"><h3>没有匹配的仓库</h3><p>换个关键词，或从右上角「添加仓库」接入新的监控仓库。</p></div>`;
   }
   return `<div class="watch-grid">${cards}</div>`;
 }

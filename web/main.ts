@@ -14,7 +14,7 @@ import {
   type Route,
   type UiState,
 } from './views.js';
-import { escapeHtml, icon, initials } from './ui.js';
+import { escapeHtml, icon, initials, relativeTime } from './ui.js';
 
 const root = document.querySelector<HTMLDivElement>('#app');
 const overlay = document.querySelector<HTMLDivElement>('#overlay');
@@ -46,6 +46,7 @@ let countdownTimer = 0;
 function paint(): void {
   if (!root) return;
   if (data) {
+    syncEngineClock();
     root.innerHTML = renderShell(data, state);
     if (overlay) overlay.innerHTML = renderOverlay(data, state);
     document.body.classList.toggle('locked', Boolean(overlay?.innerHTML.trim()));
@@ -80,18 +81,66 @@ function toast(message: string, kind: 'ok' | 'info' | 'err' = 'ok', action?: { l
   window.setTimeout(() => node.remove(), 6000);
 }
 
+let engineAnchor = 0;
+let engineInterval = 300000;
+let engineSyncing = false;
+let lastEngineSync = 0;
+
+/** Anchor the local clock to the value reported by the server. */
+function syncEngineClock(): void {
+  const next = data?.engine.next_check_at;
+  engineAnchor = next ? Date.parse(next) : 0;
+  if (Number.isNaN(engineAnchor)) engineAnchor = 0;
+  engineInterval = Math.max(30, data?.engine.interval_seconds ?? 300) * 1000;
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
 function tickCountdowns(): void {
+  if (!data) return;
+  const paused = data.engine.status === 'paused';
+  const now = Date.now();
+
+  // Roll the anchor forward locally so the timer keeps running instead of
+  // freezing at 00:00 while waiting for the next data refresh.
+  if (!paused && engineAnchor) {
+    while (engineAnchor <= now) engineAnchor += engineInterval;
+  }
+
   document.querySelectorAll<HTMLElement>('[data-countdown]').forEach((node) => {
-    const target = node.getAttribute('data-countdown');
-    if (!target) return;
-    const diff = Date.parse(target) - Date.now();
-    if (Number.isNaN(diff) || diff <= 0) {
-      node.textContent = diff <= 0 ? '00:00' : '--:--';
+    if (paused || !engineAnchor) {
+      node.textContent = '--:--';
       return;
     }
-    const total = Math.floor(diff / 1000);
-    node.textContent = `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+    const total = Math.max(0, Math.floor((engineAnchor - now) / 1000));
+    node.textContent = `${pad2(Math.floor(total / 60))}:${pad2(total % 60)}`;
   });
+
+  document.querySelectorAll<HTMLElement>('[data-relative]').forEach((node) => {
+    const iso = node.getAttribute('data-relative');
+    if (iso) node.textContent = relativeTime(iso);
+  });
+
+  // The server timestamp already passed: pull fresh engine state so both
+  // "next check" and "last check" reflect the cycle that just ran.
+  const serverTs = data.engine.next_check_at ? Date.parse(data.engine.next_check_at) : 0;
+  if (
+    !paused &&
+    serverTs > 0 &&
+    serverTs + 3000 < now &&
+    !engineSyncing &&
+    now - lastEngineSync > 15000
+  ) {
+    engineSyncing = true;
+    lastEngineSync = now;
+    void load(true).finally(() => {
+      engineSyncing = false;
+      syncEngineClock();
+      tickCountdowns();
+    });
+  }
 }
 
 /* ------------------------------------------------------------------- data */
@@ -121,6 +170,7 @@ function reconcileRoute(): void {
 function navigate(route: Route): void {
   state.route = route;
   state.search = '';
+  state.repoMenuOpen = false;
   const target = `#/${route}`;
   if (window.location.hash !== target) window.location.hash = target;
   else paint();
@@ -353,10 +403,16 @@ function onDocumentClick(event: Event): void {
   }
   const holder = target.closest<HTMLElement>('[data-action]');
   if (!holder) {
+    let changed = false;
     if (state.notifyOpen && !target.closest('.notify')) {
       state.notifyOpen = false;
-      paint();
+      changed = true;
     }
+    if (state.repoMenuOpen && !target.closest('.select-wrap')) {
+      state.repoMenuOpen = false;
+      changed = true;
+    }
+    if (changed) paint();
     return;
   }
   const action = holder.dataset.action ?? '';
@@ -380,6 +436,21 @@ function onDocumentClick(event: Event): void {
       state.repo = (holder.dataset.value as RepoFilter) ?? 'all';
       paint();
       return;
+    case 'rhythm':
+      state.rhythm = holder.dataset.value === '30' ? 30 : 7;
+      paint();
+      return;
+    case 'toggle-repo-menu':
+      state.repoMenuOpen = !state.repoMenuOpen;
+      paint();
+      return;
+    case 'pick-repo': {
+      const value = holder.dataset.value ?? 'all';
+      state.search = value === 'all' ? '' : value;
+      state.repoMenuOpen = false;
+      paint();
+      return;
+    }
     case 'see-unread':
       state.feed = 'unread';
       navigate('activity');
@@ -494,6 +565,7 @@ function onInput(event: Event): void {
   }
   if (role === 'search') {
     state.search = value;
+    state.repoMenuOpen = false;
     keepFocus(role, () => paint());
     return;
   }
@@ -513,14 +585,6 @@ function keepFocus(role: string, render: () => void): void {
   }
 }
 
-function onChange(event: Event): void {
-  const target = event.target as HTMLSelectElement | null;
-  if (target?.dataset.role === 'repo') {
-    state.search = target.value === 'all' ? '' : target.value;
-    paint();
-  }
-}
-
 function onKeyDown(event: KeyboardEvent): void {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
@@ -531,6 +595,11 @@ function onKeyDown(event: KeyboardEvent): void {
     return;
   }
   if (event.key === 'Escape') {
+    if (state.repoMenuOpen) {
+      state.repoMenuOpen = false;
+      paint();
+      return;
+    }
     if (state.drawerId !== null || state.addOpen || state.paletteOpen || state.confirmRepo || state.notifyOpen) {
       closeOverlay();
       if (state.notifyOpen) {
@@ -586,7 +655,6 @@ async function boot(): Promise<void> {
 
 document.addEventListener('click', onDocumentClick);
 document.addEventListener('input', onInput);
-document.addEventListener('change', onChange);
 document.addEventListener('keydown', onKeyDown);
 document.addEventListener('error', onImageError, true);
 window.addEventListener('hashchange', () => {
