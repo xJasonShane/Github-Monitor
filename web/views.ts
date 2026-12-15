@@ -94,17 +94,6 @@ export function renderShell(data: Dashboard, state: UiState): string {
       ${nav('dashboard', '监控面板', 'grid')}
       ${nav('activity', '版本动态', 'pulse', unread, true)}
       ${nav('watchlist', '我的仓库', 'repo', data.stats.repo_count)}
-      <div class="side-engine">
-        <div class="side-engine-top">
-          <i></i><span>${paused ? '巡检已暂停' : '后台巡检中'}</span>
-          <span class="live-tag ${paused ? 'paused' : ''}">${paused ? 'PAUSED' : 'LIVE'}</span>
-        </div>
-        <div class="side-timer">${countdownElement(data)}</div>
-        <div class="side-engine-foot">
-          <span>上次检查 ${relativeTime(data.engine.last_check_at)}</span>
-          <button data-action="check" title="立即巡检" aria-label="立即巡检">${icon('refresh')}</button>
-        </div>
-      </div>
       <div class="side-user">
         <span class="avatar">${escapeHtml(initials(data.user.nickname ?? data.user.uid))}</span>
         <span>
@@ -195,12 +184,15 @@ function dashboardPage(data: Dashboard, state: UiState): string {
           <span class="spark">${spark}</span>
         </div>
       </div>
-      <div class="metric dark">
-        <div class="metric-top">后台巡检<span class="ico" style="background:rgba(255,255,255,.08);color:#C3C8BA">${icon('bolt')}</span></div>
-        <div class="metric-value" style="font-size:27px">${data.engine.status === 'paused' ? 'PAUSED' : countdown(data.engine.next_check_at)}</div>
+      <div class="metric dark engine">
+        <div class="metric-top">
+          <i class="engine-dot"></i>后台巡检
+          <span class="live-tag ${data.engine.status === 'paused' ? 'paused' : ''}">${data.engine.status === 'paused' ? 'PAUSED' : 'LIVE'}</span>
+        </div>
+        <div class="engine-timer">${countdownElement(data)}</div>
         <div class="metric-foot">
-          <span>${data.engine.status === 'paused' ? '恢复仓库后继续巡检' : '上次检查 ' + relativeTime(data.engine.last_check_at)}</span>
-          <button data-action="check">${icon('refresh')}</button>
+          <span>上次检查 ${relativeTime(data.engine.last_check_at)}</span>
+          <button data-action="check" title="立即巡检" aria-label="立即巡检">${icon('refresh')}</button>
         </div>
       </div>
     </div>
@@ -480,7 +472,7 @@ function releaseCard(release: Release, compact = false): string {
       ${compact ? '' : `<p class="rel-summary">${summary}</p>`}
       ${renderHighlights(release.body, compact ? 2 : 3)}
       <div class="rel-foot">
-        <span class="who"><i>${icon('github')}</i><span>由 ${escapeHtml(release.author ?? '未知作者')} 发布</span></span>
+        <span class="who"><i>${icon('github')}</i><span>${release.author ? `由 ${escapeHtml(release.author)} 发布` : 'GitHub 公开发布'}</span></span>
         <span class="rel-actions">
           <a href="${escapeHtml(release.html_url)}" target="_blank" rel="noreferrer noopener" data-stop="1">Release ${icon('external')}</a>
           <a class="repo-link" href="https://github.com/${escapeHtml(release.repo)}" target="_blank" rel="noreferrer noopener" data-stop="1">仓库 ${icon('external')}</a>
@@ -528,7 +520,7 @@ function releaseDrawer(release: Release): string {
       <h1>${escapeHtml(release.name ?? release.tag)}</h1>
       <div class="drawer-meta">
         <span>${icon('calendar')}${formatFull(release.published_at)}</span>
-        <span>${icon('github')}由 ${escapeHtml(release.author ?? '未知作者')} 发布</span>
+        <span>${icon('github')}${release.author ? `由 ${escapeHtml(release.author)} 发布` : 'GitHub 公开发布'}</span>
       </div>
       <div class="drawer-actions">
         <a class="btn primary" href="${escapeHtml(release.html_url)}" target="_blank" rel="noreferrer noopener">在 GitHub 查看 Release ${icon('external')}</a>
@@ -586,7 +578,7 @@ export function renderAddStatus(state: UiState): string {
 function addDialog(state: UiState): string {
   const loading = Boolean(state.preview?.loading);
   return `
-  <div class="modal-scrim" data-action="close-overlay">
+  <div class="modal-scrim" data-action="close-overlay" data-dismiss="self">
     <div class="modal" role="dialog" aria-modal="true" aria-label="添加监控仓库">
       <header class="modal-head">
         <h2>添加监控仓库</h2>
@@ -615,7 +607,7 @@ function addDialog(state: UiState): string {
 
 function confirmDialog(repo: string): string {
   return `
-  <div class="modal-scrim" data-action="close-overlay">
+  <div class="modal-scrim" data-action="close-overlay" data-dismiss="self">
     <div class="modal" role="dialog" aria-modal="true" aria-label="移除仓库">
       <header class="modal-head">
         <h2>移除监控仓库</h2>
@@ -642,7 +634,7 @@ function palette(data: Dashboard, state: UiState): string {
     .filter((item) => `${item.repo} ${item.tag} ${item.name ?? ''}`.toLowerCase().includes(query))
     .slice(0, 6);
   return `
-  <div class="palette-scrim" data-action="close-overlay">
+  <div class="palette-scrim" data-action="close-overlay" data-dismiss="self">
     <div class="palette" role="dialog" aria-modal="true" aria-label="全局搜索">
       <div class="palette-input">
         ${icon('search')}

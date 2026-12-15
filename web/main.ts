@@ -308,12 +308,38 @@ async function login(): Promise<void> {
   }, 1200);
 }
 
-function logout(): void {
+async function logout(): Promise<void> {
   if (app.mode === 'web') {
-    window.location.href = '/__trae_app_oauth/logout';
+    // The platform logout endpoint only accepts POST and validates the origin.
+    try {
+      const response = await fetch('/__trae_app_oauth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+      if (!response.ok) throw new Error(String(response.status));
+    } catch {
+      toast('退出登录失败，请稍后重试', 'err');
+      return;
+    }
+    window.location.replace('/');
     return;
   }
-  void app.connector.revoke().finally(() => location.reload());
+  try {
+    const available = await app.connector.isAvailable();
+    if (!available) {
+      toast('当前环境不支持退出登录', 'info');
+      return;
+    }
+    const result = await app.connector.revoke();
+    if (!result.revoked) {
+      toast('已取消退出', 'info');
+      return;
+    }
+  } catch {
+    toast('退出登录失败，请稍后重试', 'err');
+    return;
+  }
+  location.reload();
 }
 
 /* ----------------------------------------------------------------- events */
@@ -373,6 +399,9 @@ function onDocumentClick(event: Event): void {
       return;
     }
     case 'close-overlay':
+      // Scrims only close when the backdrop itself is clicked, not when the
+      // click bubbles up from the dialog / palette content.
+      if (holder.dataset.dismiss === 'self' && event.target !== holder) return;
       closeOverlay();
       return;
     case 'open-add':
@@ -440,7 +469,7 @@ function onDocumentClick(event: Event): void {
       void login();
       return;
     case 'logout':
-      logout();
+      void logout();
       return;
     case 'reload':
       if (root) root.innerHTML = renderBooting();
@@ -539,7 +568,14 @@ function onImageError(event: Event): void {
 async function boot(): Promise<void> {
   try {
     await app.ready;
-  } catch {
+  } catch (error) {
+    // An unauthenticated web session makes the initial state read answer 401:
+    // that is the normal "signed out" path, not a connection failure.
+    const status = (error as { status?: number }).status;
+    if (status === 401 && app.mode === 'web') {
+      showLogin();
+      return;
+    }
     if (root) root.innerHTML = renderError('无法连接应用服务，请重新打开应用或稍后重试。');
     return;
   }

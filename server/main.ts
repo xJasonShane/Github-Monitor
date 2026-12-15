@@ -167,7 +167,7 @@ export default defineApp({
     meta: {
       ui: {
         csp: {
-          resourceDomains: ['https://avatars.githubusercontent.com'],
+          resourceDomains: ['https://avatars.githubusercontent.com', 'https://github.com'],
         },
       },
     },

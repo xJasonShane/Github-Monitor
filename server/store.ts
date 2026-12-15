@@ -11,6 +11,7 @@ import {
   GitHubError,
   parseRepoInput,
   type GhRelease,
+  type GhRepo,
   type RepoInput,
 } from './github.js';
 
@@ -194,15 +195,16 @@ export async function getDashboard(user: { uid: string; nickname?: string; avata
   };
 }
 
-async function upsertRepo(input: RepoInput, gh: Awaited<ReturnType<typeof fetchRepo>>, etag: string | null): Promise<RepoRow> {
+async function upsertRepo(gh: GhRepo, etag: string | null): Promise<RepoRow> {
   const now = new Date().toISOString();
+  const [owner, name] = gh.full_name.split('/');
   const rows = await insert<RepoRow[]>(
     'gm_repos?on_conflict=full_name',
     [
       {
         full_name: gh.full_name,
-        owner: input.owner,
-        name: input.name,
+        owner,
+        name,
         description: gh.description,
         language: gh.language,
         stars: gh.stargazers_count,
@@ -219,8 +221,31 @@ async function upsertRepo(input: RepoInput, gh: Awaited<ReturnType<typeof fetchR
   return rows[0];
 }
 
-async function storeReleases(repoId: number, releases: GhRelease[]): Promise<void> {
-  if (releases.length === 0) return;
+function ghFromRow(row: RepoRow): GhRepo {
+  return {
+    full_name: row.full_name,
+    description: row.description,
+    language: row.language,
+    stargazers_count: row.stars ?? 0,
+    html_url: row.html_url,
+    avatar_url: row.avatar_url,
+  };
+}
+
+/**
+ * Repository metadata is cached in the database, so GitHub is asked at most
+ * once per repository instead of on every add or preview.
+ */
+async function repoMeta(parsed: RepoInput): Promise<GhRepo> {
+  const rows = await select<RepoRow[]>(
+    `gm_repos?full_name=eq.${encode(parsed.fullName)}&select=${REPO_COLUMNS}&limit=1`,
+  );
+  const cached = rows[0];
+  if (cached) return ghFromRow(cached);
+  return fetchRepo(parsed);
+}
+
+async function storeReleases(repoId: number, releases: GhRelease[]): Promise<void> {  if (releases.length === 0) return;
   await insert(
     'gm_releases?on_conflict=repo_id,tag',
     releases.map((item) => ({
@@ -257,11 +282,11 @@ export async function addWatch(
   repoInput: string,
 ): Promise<AddWatchResult> {
   const parsed = parseRepoInput(repoInput);
-  const gh = await fetchRepo(parsed);
+  const gh = await repoMeta(parsed);
   const listing = await fetchReleases(gh.full_name);
   const releases = listing.notModified ? [] : listing.releases;
   const etag = listing.notModified ? null : listing.etag;
-  const repo = await upsertRepo(parsed, gh, etag);
+  const repo = await upsertRepo(gh, etag);
   await storeReleases(repo.id, releases);
 
   await ensureUser(user.uid, user.nickname, user.avatar);
@@ -320,7 +345,7 @@ export type RepoLookup = {
 
 export async function lookupRepo(input: string): Promise<RepoLookup> {
   const parsed = parseRepoInput(input);
-  const gh = await fetchRepo(parsed);
+  const gh = await repoMeta(parsed);
   const listing = await fetchReleases(gh.full_name);
   const releases = listing.notModified ? [] : listing.releases;
   const latest = releases[0];
@@ -465,13 +490,16 @@ export async function runPollCycle(): Promise<void> {
   running = true;
   try {
     const repos = await activeRepos();
+    let failed = 0;
     for (const repo of repos) {
       try {
         await pollRepo(repo);
       } catch {
         // The failure is recorded on the repository row and surfaced in the UI.
+        failed += 1;
       }
     }
+    if (failed > 0) console.error('[github-monitor] poll failures', failed);
     lastCheckAt = new Date().toISOString();
   } catch (error) {
     // Database not ready yet; the next cycle retries.
@@ -494,7 +522,7 @@ export function startPoller(): void {
   }, 8000).unref?.();
 }
 
-/** Startup evidence for the runtime log: database reachability and GitHub API access. */
+/** Startup evidence for the runtime log: managed database and release feed reachability. */
 export async function selfCheck(): Promise<void> {
   try {
     await select('gm_repos?select=id&limit=1');
@@ -503,11 +531,11 @@ export async function selfCheck(): Promise<void> {
     console.error('[github-monitor] database unavailable', error instanceof Error ? error.message : 'unknown');
   }
   try {
-    const response = await fetch('https://api.github.com/repos/vercel/next.js', {
-      headers: { 'User-Agent': 'Github-Monitor', Accept: 'application/vnd.github+json' },
+    const response = await fetch('https://github.com/vercel/next.js/releases.atom', {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Github-Monitor)' },
     });
-    console.log('[github-monitor] github api status', response.status);
+    console.log('[github-monitor] release feed status', response.status);
   } catch {
-    console.error('[github-monitor] github api unreachable');
+    console.error('[github-monitor] release feed unreachable');
   }
 }
