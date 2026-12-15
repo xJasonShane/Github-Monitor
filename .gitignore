@@ -1,0 +1,41 @@
+# 依赖
+node_modules/
+
+# 构建产物：dist/ 与 plugin/ 由 trae-app build 生成
+dist/
+plugin/
+
+# package/ 为生成目录，仅保留手写的描述文件
+/package/*
+!/package/.mcp.json
+!/package/capabilities.json
+!/package/plugin.json
+
+# TRAE 本地状态与发布产物
+.trae/
+.trae-app-release/
+.trae-app-data/
+.screenshots/.tmp/
+
+# 日志
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 环境变量
+.env
+.env.*
+!.env.example
+
+# 缓存与覆盖率
+.cache/
+.eslintcache
+*.tsbuildinfo
+coverage/
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+Desktop.ini

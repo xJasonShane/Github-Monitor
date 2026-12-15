@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "github-monitor": {
+      "url": "https://${traeapp.hostname}/__trae_mcp",
+      "auth": "trae"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "app_id": "app_db442ec6-7222-47ab-a0ef-df843bda23de",
+  "channel": "local",
+  "package_path": "./package",
+  "display": {
+    "name": "Github-Monitor",
+    "summary": "持续监控 GitHub 仓库发版，新版本与更新日志第一时间送达。",
+    "description": "监控 GitHub 仓库发版与更新日志的 TRAE App。",
+    "tags": ["GitHub", "版本监控", "更新日志"]
+  },
+  "entry": {
+    "has_global_ui": true
+  }
+}
