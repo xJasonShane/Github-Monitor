@@ -1,5 +1,14 @@
 import { mountApp } from '@byted-trae/trae-app-kit/web';
-import { stateSchema, type Dashboard } from '../shared/schema.js';
+import {
+  stateSchema,
+  trendingKinds,
+  trendingLanguages,
+  trendingSinces,
+  type Dashboard,
+  type Trending,
+  type TrendingKind,
+  type TrendingSince,
+} from '../shared/schema.js';
 import { ApiError, createApi, type Api } from './api.js';
 import {
   createState,
@@ -12,6 +21,7 @@ import {
   type FeedFilter,
   type RepoFilter,
   type Route,
+  type TrendingViewState,
   type UiState,
 } from './views.js';
 import { escapeHtml, icon, initials, relativeTime } from './ui.js';
@@ -41,13 +51,24 @@ let data: Dashboard | null = null;
 let refreshTimer = 0;
 let countdownTimer = 0;
 
+let trending: Trending | null = null;
+let trendingKey = '';
+let trendingLoading = false;
+let trendingError: string | null = null;
+let trendingRequestId = 0;
+
 /* --------------------------------------------------------------- rendering */
 
 function paint(): void {
   if (!root) return;
   if (data) {
     syncEngineClock();
-    root.innerHTML = renderShell(data, state);
+    const trendingView: TrendingViewState = {
+      data: trending,
+      loading: trendingLoading,
+      error: trendingError,
+    };
+    root.innerHTML = renderShell(data, state, trendingView);
     if (overlay) overlay.innerHTML = renderOverlay(data, state);
     document.body.classList.toggle('locked', Boolean(overlay?.innerHTML.trim()));
   }
@@ -150,6 +171,7 @@ async function load(quiet = false): Promise<void> {
     data = await api.dashboard();
     reconcileRoute();
     paint();
+    if (state.route === 'trending') void loadTrending();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       showLogin();
@@ -164,16 +186,64 @@ async function load(quiet = false): Promise<void> {
 
 function reconcileRoute(): void {
   const hash = window.location.hash.replace(/^#\/?/, '');
-  if (hash === 'activity' || hash === 'watchlist' || hash === 'dashboard') state.route = hash;
+  if (hash === 'activity' || hash === 'watchlist' || hash === 'trending' || hash === 'dashboard') {
+    state.route = hash;
+  }
 }
 
 function navigate(route: Route): void {
   state.route = route;
   state.search = '';
   state.repoMenuOpen = false;
+  state.trendingLangOpen = false;
   const target = `#/${route}`;
   if (window.location.hash !== target) window.location.hash = target;
   else paint();
+  if (route === 'trending') void loadTrending();
+}
+
+/* --------------------------------------------------------------- trending */
+
+function currentTrendingKey(): string {
+  return `${state.trendingKind}:${state.trendingSince}:${state.trendingLanguage}`;
+}
+
+async function loadTrending(force = false): Promise<void> {
+  const key = currentTrendingKey();
+  if (!force && trendingKey === key && (trending !== null || trendingLoading)) return;
+  const requestId = ++trendingRequestId;
+  trendingKey = key;
+  trendingLoading = true;
+  trendingError = null;
+  paint();
+  try {
+    const result = await api.trending({
+      kind: state.trendingKind,
+      since: state.trendingSince,
+      language: state.trendingLanguage,
+    });
+    if (requestId !== trendingRequestId) return;
+    trending = result;
+    trendingLoading = false;
+    paint();
+  } catch (error) {
+    if (requestId !== trendingRequestId) return;
+    trending = null;
+    trendingLoading = false;
+    trendingError = error instanceof Error ? error.message : '热榜加载失败，请重试';
+    paint();
+  }
+}
+
+function switchTrending(kind: TrendingKind, since: TrendingSince, language: string): void {
+  state.trendingKind = kind;
+  state.trendingSince = since;
+  state.trendingLanguage = language;
+  state.trendingLangOpen = false;
+  trending = null;
+  trendingError = null;
+  trendingKey = '';
+  void loadTrending();
 }
 
 function scheduleRefresh(): void {
@@ -315,6 +385,30 @@ async function removeRepo(repo: string): Promise<void> {
   }
 }
 
+async function monitorTrending(repo: string): Promise<void> {
+  const fullName = repo.trim();
+  if (!fullName || state.monitorBusy) return;
+  state.monitorBusy = fullName;
+  paint();
+  try {
+    const result = await api.addWatch(fullName);
+    state.monitorBusy = null;
+    await load(true);
+    if (result.already) {
+      toast(`${result.repo.full_name} 已在监控清单中`, 'info');
+    } else {
+      toast(`已开始监控 ${result.repo.full_name}`, 'ok', {
+        label: '查看监控清单',
+        run: () => navigate('watchlist'),
+      });
+    }
+  } catch (error) {
+    state.monitorBusy = null;
+    paint();
+    toast(error instanceof Error ? error.message : '添加监控失败，请重试', 'err');
+  }
+}
+
 async function checkNow(repo?: string): Promise<void> {
   toast(repo ? `正在检查 ${repo} 及相关仓库…` : '正在巡检全部监控仓库…', 'info');
   try {
@@ -412,6 +506,10 @@ function onDocumentClick(event: Event): void {
       state.repoMenuOpen = false;
       changed = true;
     }
+    if (state.trendingLangOpen && !target.closest('.select-wrap')) {
+      state.trendingLangOpen = false;
+      changed = true;
+    }
     if (changed) paint();
     return;
   }
@@ -449,6 +547,44 @@ function onDocumentClick(event: Event): void {
       state.search = value === 'all' ? '' : value;
       state.repoMenuOpen = false;
       paint();
+      return;
+    }
+    case 'trending-kind': {
+      const kind = (trendingKinds as readonly string[]).includes(holder.dataset.value ?? '')
+        ? (holder.dataset.value as TrendingKind)
+        : 'repos';
+      if (kind === state.trendingKind) return;
+      switchTrending(kind, state.trendingSince, state.trendingLanguage);
+      return;
+    }
+    case 'trending-since': {
+      const since = (trendingSinces as readonly string[]).includes(holder.dataset.value ?? '')
+        ? (holder.dataset.value as TrendingSince)
+        : 'daily';
+      if (since === state.trendingSince) return;
+      switchTrending(state.trendingKind, since, state.trendingLanguage);
+      return;
+    }
+    case 'trending-refresh':
+      void loadTrending(true);
+      return;
+    case 'monitor-trending':
+      void monitorTrending(holder.dataset.repo ?? '');
+      return;
+    case 'toggle-trending-lang':
+      state.trendingLangOpen = !state.trendingLangOpen;
+      state.repoMenuOpen = false;
+      paint();
+      return;
+    case 'pick-trending-lang': {
+      const value = holder.dataset.value ?? 'all';
+      const allowed = trendingLanguages.some((item) => item.value === value) ? value : 'all';
+      state.trendingLangOpen = false;
+      if (allowed === state.trendingLanguage) {
+        paint();
+        return;
+      }
+      switchTrending(state.trendingKind, state.trendingSince, allowed);
       return;
     }
     case 'see-unread':
@@ -595,8 +731,9 @@ function onKeyDown(event: KeyboardEvent): void {
     return;
   }
   if (event.key === 'Escape') {
-    if (state.repoMenuOpen) {
+    if (state.repoMenuOpen || state.trendingLangOpen) {
       state.repoMenuOpen = false;
+      state.trendingLangOpen = false;
       paint();
       return;
     }
@@ -660,6 +797,7 @@ document.addEventListener('error', onImageError, true);
 window.addEventListener('hashchange', () => {
   reconcileRoute();
   paint();
+  if (state.route === 'trending') void loadTrending();
 });
 window.addEventListener('beforeunload', () => {
   window.clearInterval(refreshTimer);

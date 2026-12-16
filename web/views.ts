@@ -1,10 +1,21 @@
-import type { Dashboard, Release, WatchedRepo } from '../shared/schema.js';
+import {
+  trendingLanguages,
+  type Dashboard,
+  type Release,
+  type Trending,
+  type TrendingDeveloper,
+  type TrendingKind,
+  type TrendingRepo,
+  type TrendingSince,
+  type WatchedRepo,
+} from '../shared/schema.js';
 import {
   countdown,
   dayKey,
   dayLabel,
   escapeHtml,
   formatClock,
+  formatCount,
   formatFull,
   greeting,
   icon,
@@ -22,9 +33,15 @@ import {
 } from './ui.js';
 import type { RepoLookup } from './api.js';
 
-export type Route = 'dashboard' | 'activity' | 'watchlist';
+export type Route = 'dashboard' | 'activity' | 'watchlist' | 'trending';
 export type FeedFilter = 'all' | 'unread' | 'stable' | 'pre';
 export type RepoFilter = 'all' | 'live' | 'paused';
+
+export interface TrendingViewState {
+  data: Trending | null;
+  loading: boolean;
+  error: string | null;
+}
 
 export interface PreviewState {
   key: string;
@@ -53,6 +70,11 @@ export interface UiState {
   notifyOpen: boolean;
   repoMenuOpen: boolean;
   navOpen: boolean;
+  trendingKind: TrendingKind;
+  trendingSince: TrendingSince;
+  trendingLanguage: string;
+  trendingLangOpen: boolean;
+  monitorBusy: string | null;
 }
 
 export function createState(): UiState {
@@ -74,12 +96,17 @@ export function createState(): UiState {
     notifyOpen: false,
     repoMenuOpen: false,
     navOpen: false,
+    trendingKind: 'repos',
+    trendingSince: 'daily',
+    trendingLanguage: 'all',
+    trendingLangOpen: false,
+    monitorBusy: null,
   };
 }
 
 /* ------------------------------------------------------------------ shell */
 
-export function renderShell(data: Dashboard, state: UiState): string {
+export function renderShell(data: Dashboard, state: UiState, trending: TrendingViewState): string {
   const unread = data.stats.unread_count;
   const nav = (route: Route, label: string, glyph: string, count?: number, hot = false) => `
     <button class="nav-item ${state.route === route ? 'on' : ''}" data-action="go" data-route="${route}">
@@ -100,6 +127,8 @@ export function renderShell(data: Dashboard, state: UiState): string {
       ${nav('dashboard', '监控面板', 'grid')}
       ${nav('activity', '版本动态', 'pulse', unread, true)}
       ${nav('watchlist', '我的仓库', 'repo', data.stats.repo_count)}
+      <div class="side-label">发现</div>
+      ${nav('trending', '趋势热榜', 'flame')}
       <div class="side-user">
         <span class="avatar">${escapeHtml(initials(data.user.nickname ?? data.user.uid))}</span>
         <span>
@@ -126,7 +155,7 @@ export function renderShell(data: Dashboard, state: UiState): string {
           ${state.notifyOpen ? renderNotify(data) : ''}
         </div>
       </header>
-      <div class="content">${routeContent(data, state)}</div>
+      <div class="content">${routeContent(data, state, trending)}</div>
     </div>
   </div>`;
 }
@@ -136,9 +165,10 @@ function countdownElement(data: Dashboard): string {
   return `<span data-countdown="${escapeHtml(data.engine.next_check_at ?? '')}">${countdown(data.engine.next_check_at)}</span><small>后开始下一次巡检</small>`;
 }
 
-function routeContent(data: Dashboard, state: UiState): string {
+function routeContent(data: Dashboard, state: UiState, trending: TrendingViewState): string {
   if (state.route === 'activity') return activityPage(data, state);
   if (state.route === 'watchlist') return watchlistPage(data, state);
+  if (state.route === 'trending') return trendingPage(data, state, trending);
   return dashboardPage(data, state);
 }
 
@@ -501,6 +531,190 @@ function watchCard(repo: WatchedRepo): string {
       </div>
       ${repo.last_error ? `<p class="err" style="color:var(--red-ink);font-size:10.5px;margin-top:6px">巡检异常：${escapeHtml(repo.last_error)}</p>` : ''}
     </article>`;
+}
+
+/* --------------------------------------------------------------- trending */
+
+const TRENDING_SINCE_LABEL: Record<TrendingSince, string> = {
+  daily: '今日',
+  weekly: '本周',
+  monthly: '本月',
+};
+
+function trendingPage(dashboard: Dashboard, state: UiState, view: TrendingViewState): string {
+  const watched = new Set(dashboard.repos.map((repo) => repo.full_name));
+  const languageLabel =
+    trendingLanguages.find((item) => item.value === state.trendingLanguage)?.label ?? '全部语言';
+  const sinceText = TRENDING_SINCE_LABEL[state.trendingSince];
+  const kindText = state.trendingKind === 'repos' ? '热门仓库' : '热门开发者';
+  const data = view.data;
+  const fetched = data
+    ? `更新于 <span data-relative="${escapeHtml(data.fetched_at)}">${relativeTime(data.fetched_at)}</span>${data.stale ? ' · 缓存' : ''}`
+    : '正在读取热榜…';
+
+  return `
+    <div class="page-head">
+      <div>
+        <div class="page-meta"><i class="dot-i"></i>TRENDING <span>—</span> GITHUB 热榜</div>
+        <h1 class="page-title">开源热榜<span class="orange">.</span></h1>
+        <p class="page-sub">GitHub 当前最受关注的${kindText}，${languageLabel === '全部语言' ? '覆盖全部编程语言' : `聚焦 ${escapeHtml(languageLabel)}`}，按${sinceText}热度排序。</p>
+      </div>
+      <div class="page-aside">
+        <span class="sync-pill">${icon('clock')}${fetched}</span>
+        <button class="btn secondary sm" data-action="trending-refresh" ${view.loading ? 'disabled' : ''}>${icon('refresh')}${view.loading ? '加载中' : '刷新'}</button>
+      </div>
+    </div>
+
+    <div class="trend-bar">
+      <div class="trend-tabs" role="tablist" aria-label="热榜类型">
+        <button class="trend-tab ${state.trendingKind === 'repos' ? 'on' : ''}" data-action="trending-kind" data-value="repos">${icon('repo')}仓库热榜</button>
+        <button class="trend-tab ${state.trendingKind === 'developers' ? 'on' : ''}" data-action="trending-kind" data-value="developers">${icon('users')}开发者热榜</button>
+      </div>
+      <div class="segmented" role="tablist" aria-label="统计周期">
+        ${(['daily', 'weekly', 'monthly'] as TrendingSince[])
+          .map(
+            (key) =>
+              `<button class="${state.trendingSince === key ? 'on' : ''}" data-action="trending-since" data-value="${key}">${TRENDING_SINCE_LABEL[key]}</button>`,
+          )
+          .join('')}
+      </div>
+      ${trendingLanguageSelect(state, languageLabel)}
+    </div>
+
+    ${data?.stale
+      ? `<div class="trend-note">${icon('clock')}GitHub 暂时无法访问，当前展示的是上一次成功获取的缓存数据。</div>`
+      : ''}
+    ${trendingBody(view, watched, state.monitorBusy)}`;
+}
+
+function trendingLanguageSelect(state: UiState, label: string): string {
+  return `
+  <div class="select-wrap trend-lang ${state.trendingLangOpen ? 'open' : ''}">
+    <button type="button" class="select" data-action="toggle-trending-lang" aria-haspopup="listbox" aria-expanded="${state.trendingLangOpen}">
+      <span class="select-label">${escapeHtml(label)}</span>
+      <span class="chev">${icon('chevron')}</span>
+    </button>
+    ${state.trendingLangOpen
+      ? `<div class="select-menu" role="listbox">
+          ${trendingLanguages
+            .map(
+              (item) =>
+                `<button type="button" class="select-option ${state.trendingLanguage === item.value ? 'on' : ''}" data-action="pick-trending-lang" data-value="${item.value}">${escapeHtml(item.label)}</button>`,
+            )
+            .join('')}
+        </div>`
+      : ''}
+  </div>`;
+}
+
+function trendingBody(
+  view: TrendingViewState,
+  watched: Set<string>,
+  monitorBusy: string | null,
+): string {
+  if (view.loading) {
+    return `<div class="trend-list" aria-busy="true">${Array.from({ length: 5 })
+      .map(() => '<div class="skeleton trend-skeleton"></div>')
+      .join('')}</div>`;
+  }
+  if (view.error) {
+    return `<div class="empty trend-empty">
+      <h3>热榜暂时不可用</h3>
+      <p>${escapeHtml(view.error)}</p>
+      <button class="btn secondary" data-action="trending-refresh">${icon('refresh')}重新加载</button>
+    </div>`;
+  }
+  const data = view.data;
+  if (!data) return '';
+  if (data.kind === 'repos') {
+    if (data.repos.length === 0) {
+      return `<div class="empty trend-empty"><h3>这个筛选下暂无热门仓库</h3><p>换一个时间范围或编程语言看看。</p></div>`;
+    }
+    return `<div class="trend-list">${data.repos
+      .map((repo) =>
+        trendingRepoCard(repo, data.since, watched.has(repo.full_name), monitorBusy === repo.full_name),
+      )
+      .join('')}</div>`;
+  }
+  if (data.developers.length === 0) {
+    return `<div class="empty trend-empty"><h3>这个筛选下暂无热门开发者</h3><p>换一个时间范围或编程语言看看。</p></div>`;
+  }
+  return `<div class="trend-list">${data.developers.map((dev) => trendingDevCard(dev)).join('')}</div>`;
+}
+
+function trendingRankClass(rank: number): string {
+  if (rank === 1) return 'top first';
+  if (rank <= 3) return 'top';
+  return '';
+}
+
+function trendingRepoCard(
+  repo: TrendingRepo,
+  since: TrendingSince,
+  watching: boolean,
+  busy: boolean,
+): string {
+  const color =
+    repo.language_color && /^#[0-9a-fA-F]{3,8}$/.test(repo.language_color)
+      ? repo.language_color
+      : 'var(--line-strong)';
+  const builtBy = repo.built_by
+    .map((dev) => repoAvatar(dev.avatar_url, dev.login))
+    .join('');
+  return `
+  <article class="trend-card">
+    <span class="trend-rank ${trendingRankClass(repo.rank)}">${String(repo.rank).padStart(2, '0')}</span>
+    <div class="trend-main">
+      <div class="trend-head">
+        ${repoAvatar(repo.avatar_url, repo.full_name.split('/')[1] ?? repo.full_name)}
+        <a class="trend-name" href="${escapeHtml(repo.html_url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(repo.full_name)}</a>
+        ${repo.language ? `<span class="tag lang-tag"><i class="lang-dot" style="background:${escapeHtml(color)}"></i>${escapeHtml(repo.language)}</span>` : ''}
+      </div>
+      <p class="trend-desc">${escapeHtml(repo.description ?? '暂无仓库描述')}</p>
+      <div class="trend-meta">
+        <span>${icon('star')}${stars(repo.stars)} stars</span>
+        <span>${icon('fork')}${stars(repo.forks)} forks</span>
+        ${builtBy ? `<span class="trend-built">Built by ${builtBy}</span>` : ''}
+      </div>
+    </div>
+    <div class="trend-growth">
+      <b>+${formatCount(repo.period_stars)}</b>
+      <small>${TRENDING_SINCE_LABEL[since]} star 增长</small>
+    </div>
+    ${watching
+      ? `<button class="btn sm trend-monitor done" data-action="go" data-route="watchlist" title="查看监控清单">${icon('check')}已监控</button>`
+      : `<button class="btn secondary sm trend-monitor" data-action="monitor-trending" data-repo="${escapeHtml(repo.full_name)}" ${busy ? 'disabled' : ''}>${icon('plus')}${busy ? '添加中…' : '监控'}</button>`}
+    <a class="trend-open" href="${escapeHtml(repo.html_url)}" target="_blank" rel="noreferrer noopener" aria-label="在 GitHub 查看 ${escapeHtml(repo.full_name)}">${icon('external')}</a>
+  </article>`;
+}
+
+function trendingDevCard(dev: TrendingDeveloper): string {
+  const display = dev.name ?? dev.login;
+  const repo = dev.popular_repo;
+  return `
+  <article class="trend-card dev">
+    <span class="trend-rank ${trendingRankClass(dev.rank)}">${String(dev.rank).padStart(2, '0')}</span>
+    <div class="trend-main">
+      <div class="trend-head">
+        ${repoAvatar(dev.avatar_url, display)}
+        <div class="dev-name">
+          <a class="trend-name" href="${escapeHtml(dev.profile_url)}" target="_blank" rel="noreferrer noopener">${escapeHtml(display)}</a>
+          <small>@${escapeHtml(dev.login)}</small>
+        </div>
+        <a class="dev-link" href="${escapeHtml(dev.profile_url)}" target="_blank" rel="noreferrer noopener">GitHub 主页 ${icon('external')}</a>
+      </div>
+      ${repo
+        ? `<a class="dev-repo" href="${escapeHtml(repo.html_url)}" target="_blank" rel="noreferrer noopener">
+            <span class="ico">${icon('repo')}</span>
+            <span class="dev-repo-body">
+              <b>${escapeHtml(repo.full_name)}</b>
+              <small>${escapeHtml(repo.description ?? '暂无仓库描述')}</small>
+            </span>
+            ${icon('arrow')}
+          </a>`
+        : '<p class="dev-empty">本周期暂无热门仓库</p>'}
+    </div>
+  </article>`;
 }
 
 /* ------------------------------------------------------------ release card */

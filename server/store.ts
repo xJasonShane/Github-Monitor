@@ -1,7 +1,12 @@
 import {
   type AddWatchResult,
+  type CheckResult,
   type Dashboard,
+  type ListUpdatesResult,
   type Release,
+  type RemoveWatchResult,
+  type RepoLookup,
+  type UpdateItem,
   type WatchedRepo,
 } from '../shared/schema.js';
 import { insert, patch, remove, select } from './db.js';
@@ -245,8 +250,10 @@ async function repoMeta(parsed: RepoInput): Promise<GhRepo> {
   return fetchRepo(parsed);
 }
 
-async function storeReleases(repoId: number, releases: GhRelease[]): Promise<void> {  if (releases.length === 0) return;
-  await insert(
+/** Stores unseen releases and returns how many rows were actually inserted. */
+async function storeReleases(repoId: number, releases: GhRelease[]): Promise<number> {
+  if (releases.length === 0) return 0;
+  const rows = await insert<ReleaseRow[]>(
     'gm_releases?on_conflict=repo_id,tag',
     releases.map((item) => ({
       repo_id: repoId,
@@ -258,8 +265,9 @@ async function storeReleases(repoId: number, releases: GhRelease[]): Promise<voi
       author: item.author,
       published_at: item.published_at,
     })),
-    'resolution=ignore-duplicates,return=minimal',
+    'resolution=ignore-duplicates,return=representation',
   );
+  return Array.isArray(rows) ? rows.length : 0;
 }
 
 async function markReleasesRead(uid: string, releaseIds: number[]): Promise<void> {
@@ -325,25 +333,7 @@ export async function addWatch(
   };
 }
 
-export type RepoLookup = {
-  repo: {
-    full_name: string;
-    description: string | null;
-    language: string | null;
-    stars: number;
-    avatar_url: string | null;
-    html_url: string;
-  };
-  latest: {
-    tag: string;
-    name: string | null;
-    published_at: string;
-    prerelease: boolean;
-    html_url: string;
-  } | null;
-};
-
-export async function lookupRepo(input: string): Promise<RepoLookup> {
+export async function lookupRepo(input: string, uid?: string): Promise<RepoLookup> {
   const parsed = parseRepoInput(input);
   const gh = await repoMeta(parsed);
   const listing = await fetchReleases(gh.full_name);
@@ -367,41 +357,172 @@ export async function lookupRepo(input: string): Promise<RepoLookup> {
           html_url: latest.html_url,
         }
       : null,
+    watching: uid ? await isWatching(uid, gh.full_name) : false,
   };
 }
 
-export async function removeWatch(uid: string, fullName: string): Promise<void> {  const parsed = parseRepoInput(fullName);
-  const repos = await select<Array<{ id: number }>>(
-    `gm_repos?full_name=eq.${encode(parsed.fullName)}&select=id`,
+async function isWatching(uid: string, fullName: string): Promise<boolean> {
+  const rows = await select<Array<{ repo: { full_name: string } | null }>>(
+    `gm_watches?uid=eq.${encode(uid)}&select=repo:gm_repos(full_name)`,
   );
-  const repo = repos[0];
-  if (!repo) return;
-  await remove(`gm_watches?uid=eq.${encode(uid)}&repo_id=eq.${repo.id}`);
+  return rows.some((row) => row.repo?.full_name === fullName);
 }
 
-export async function setPaused(uid: string, fullName: string, paused: boolean): Promise<void> {
+export async function removeWatch(uid: string, fullName: string): Promise<RemoveWatchResult> {
   const parsed = parseRepoInput(fullName);
   const repos = await select<Array<{ id: number }>>(
     `gm_repos?full_name=eq.${encode(parsed.fullName)}&select=id`,
   );
   const repo = repos[0];
-  if (!repo) throw new GitHubError('not_found', '该仓库不在监控列表中');
-  await patch(`gm_watches?uid=eq.${encode(uid)}&repo_id=eq.${repo.id}`, { paused });
-}
-
-export async function markRead(uid: string, releaseIds: number[]): Promise<void> {
-  const owned = await select<Array<{ id: number }>>(
-    `gm_releases?id=in.(${releaseIds.join(',')})&select=id`,
+  if (!repo) return { repo: parsed.fullName, removed: false };
+  const existing = await select<Array<{ repo_id: number }>>(
+    `gm_watches?uid=eq.${encode(uid)}&repo_id=eq.${repo.id}&select=repo_id`,
   );
-  await markReleasesRead(uid, owned.map((row) => row.id));
+  if (existing.length === 0) return { repo: parsed.fullName, removed: false };
+  await remove(`gm_watches?uid=eq.${encode(uid)}&repo_id=eq.${repo.id}`);
+  return { repo: parsed.fullName, removed: true };
 }
 
-export async function markAllRead(uid: string): Promise<number> {
+export async function setPaused(uid: string, fullName: string, paused: boolean): Promise<string> {
+  const parsed = parseRepoInput(fullName);
+  const repos = await select<Array<{ id: number; full_name: string }>>(
+    `gm_repos?full_name=eq.${encode(parsed.fullName)}&select=id,full_name`,
+  );
+  const repo = repos[0];
+  if (!repo) throw new GitHubError('not_found', '该仓库不在监控列表中');
+  const existing = await select<Array<{ repo_id: number }>>(
+    `gm_watches?uid=eq.${encode(uid)}&repo_id=eq.${repo.id}&select=repo_id`,
+  );
+  if (existing.length === 0) throw new GitHubError('not_found', '该仓库不在监控列表中');
+  await patch(`gm_watches?uid=eq.${encode(uid)}&repo_id=eq.${repo.id}`, { paused });
+  return repo.full_name;
+}
+
+/** Marks specific releases as read; only releases of the account's watched repos count. */
+export async function markRead(uid: string, releaseIds: number[]): Promise<number> {
+  if (releaseIds.length === 0) return 0;
   const repoIds = await listRepoIds(uid);
+  if (repoIds.length === 0) return 0;
+  const owned = await select<Array<{ id: number }>>(
+    `gm_releases?id=in.(${releaseIds.join(',')})&repo_id=in.(${repoIds.join(',')})&select=id`,
+  );
+  if (owned.length === 0) return 0;
+  const read = await readIds(uid);
+  const fresh = owned.map((row) => row.id).filter((id) => !read.has(id));
+  await markReleasesRead(uid, fresh);
+  return fresh.length;
+}
+
+export async function markAllRead(uid: string, repo?: string): Promise<number> {
+  let repoIds = await listRepoIds(uid);
+  if (repo !== undefined) {
+    const parsed = parseRepoInput(repo);
+    const repos = await select<Array<{ id: number }>>(
+      `gm_repos?full_name=eq.${encode(parsed.fullName)}&select=id&limit=1`,
+    );
+    const target = repos[0];
+    if (!target || !repoIds.includes(target.id)) {
+      throw new GitHubError('not_found', `仓库 ${parsed.fullName} 不在监控列表中`);
+    }
+    repoIds = [target.id];
+  }
   const [releases, read] = await Promise.all([releaseRows(repoIds, 200), readIds(uid)]);
   const unread = releases.filter((row) => !read.has(row.id)).map((row) => row.id);
   await markReleasesRead(uid, unread);
   return unread.length;
+}
+
+const NOTES_LIMIT = 400;
+
+function summarizeNotes(body: string | null): string {
+  if (!body) return '';
+  const text = body.replace(/\s+/g, ' ').trim();
+  return text.length > NOTES_LIMIT ? `${text.slice(0, NOTES_LIMIT)}…` : text;
+}
+
+function watchedRepoMap(watches: WatchRow[]): Map<number, RepoRow> {
+  const map = new Map<number, RepoRow>();
+  for (const watch of watches) {
+    if (watch.repo) map.set(watch.repo_id, watch.repo);
+  }
+  return map;
+}
+
+export interface UpdateFilter {
+  repo?: string;
+  unread_only?: boolean;
+  limit?: number;
+}
+
+export async function listUpdates(uid: string, filter: UpdateFilter): Promise<ListUpdatesResult> {
+  const watches = await watchRows(uid);
+  const repoMap = watchedRepoMap(watches);
+
+  let repoIds = [...repoMap.keys()];
+  if (filter.repo) {
+    const parsed = parseRepoInput(filter.repo);
+    repoIds = repoIds.filter((id) => repoMap.get(id)?.full_name === parsed.fullName);
+  }
+
+  const [rows, read] = await Promise.all([releaseRows(repoIds, 200), readIds(uid)]);
+  const mapped: UpdateItem[] = rows.map((row) => {
+    const repo = repoMap.get(row.repo_id);
+    const release = toRelease(row, repo?.full_name ?? 'unknown', repo?.avatar_url ?? null, read);
+    return {
+      id: release.id,
+      repo: release.repo,
+      tag: release.tag,
+      name: release.name,
+      notes: summarizeNotes(release.body),
+      html_url: release.html_url,
+      prerelease: release.prerelease,
+      published_at: release.published_at,
+      unread: release.unread,
+    };
+  });
+  const filtered = filter.unread_only ? mapped.filter((item) => item.unread) : mapped;
+  return {
+    total: filtered.length,
+    unread: filtered.filter((item) => item.unread).length,
+    items: filtered.slice(0, filter.limit ?? 10),
+  };
+}
+
+export interface ReleaseQuery {
+  id?: number;
+  repo?: string;
+  tag?: string;
+}
+
+export async function getRelease(uid: string, query: ReleaseQuery): Promise<Release> {
+  const watches = await watchRows(uid);
+  const repoMap = watchedRepoMap(watches);
+
+  let rows: ReleaseRow[] = [];
+  if (query.id !== undefined) {
+    rows = await select<ReleaseRow[]>(
+      `gm_releases?id=eq.${query.id}&select=${RELEASE_COLUMNS}&limit=1`,
+    );
+  } else if (query.repo && query.tag) {
+    const parsed = parseRepoInput(query.repo);
+    const target = [...repoMap.values()].find((repo) => repo.full_name === parsed.fullName);
+    if (target) {
+      rows = await select<ReleaseRow[]>(
+        `gm_releases?repo_id=eq.${target.id}&tag=eq.${encode(query.tag)}&select=${RELEASE_COLUMNS}&limit=1`,
+      );
+    }
+  }
+
+  const row = rows[0];
+  const repo = row ? repoMap.get(row.repo_id) : undefined;
+  if (!row || !repo) {
+    throw new GitHubError(
+      'not_found',
+      '未找到对应的 Release 记录，请确认仓库在监控列表中且已同步该版本',
+    );
+  }
+  const read = await readIds(uid);
+  return toRelease(row, repo.full_name, repo.avatar_url, read);
 }
 
 export interface ActiveRepo {
@@ -422,22 +543,24 @@ export async function activeRepos(): Promise<ActiveRepo[]> {
   return [...seen.values()];
 }
 
-export async function pollRepo(repo: ActiveRepo): Promise<'fresh' | 'unchanged'> {
+export async function pollRepo(
+  repo: ActiveRepo,
+): Promise<{ status: 'fresh' | 'unchanged'; new_releases: number }> {
   const now = new Date().toISOString();
   try {
     const listing = await fetchReleases(repo.full_name, repo.etag);
     if (listing.notModified) {
       await patch(`gm_repos?id=eq.${repo.id}`, { last_checked_at: now, last_error: null });
-      return 'unchanged';
+      return { status: 'unchanged', new_releases: 0 };
     }
-    await storeReleases(repo.id, listing.releases);
+    const added = await storeReleases(repo.id, listing.releases);
     await patch(`gm_repos?id=eq.${repo.id}`, {
       etag: listing.etag,
       last_checked_at: now,
       last_error: null,
       updated_at: now,
     });
-    return 'fresh';
+    return { status: 'fresh', new_releases: added };
   } catch (error) {
     const message = error instanceof GitHubError ? error.message : '巡检失败';
     await patch(`gm_repos?id=eq.${repo.id}`, { last_checked_at: now, last_error: message });
@@ -445,22 +568,26 @@ export async function pollRepo(repo: ActiveRepo): Promise<'fresh' | 'unchanged'>
   }
 }
 
-export async function checkUserRepos(uid: string): Promise<{ checked: number; error: string | null }> {
+export async function checkUserRepos(uid: string): Promise<CheckResult> {
   const watches = await watchRows(uid);
   const targets = watches
     .filter((watch) => !watch.paused && watch.repo)
     .map((watch) => ({ id: watch.repo.id, full_name: watch.repo.full_name, etag: watch.repo.etag }));
   let checked = 0;
+  let newReleases = 0;
+  let failed = 0;
   let error: string | null = null;
   for (const repo of targets) {
     try {
-      await pollRepo(repo);
+      const result = await pollRepo(repo);
       checked += 1;
+      newReleases += result.new_releases;
     } catch (failure) {
+      failed += 1;
       error = failure instanceof GitHubError ? failure.message : '巡检失败';
     }
   }
-  return { checked, error };
+  return { checked, new_releases: newReleases, failed, error };
 }
 
 /* ------------------------------------------------------------------ poller */

@@ -1,5 +1,18 @@
 import type { MountedApp } from '@byted-trae/trae-app-kit/web';
-import type { AddWatchResult, Dashboard } from '../shared/schema.js';
+import type {
+  AddWatchResult,
+  CheckResult,
+  Dashboard,
+  ReadResult,
+  RemoveWatchResult,
+  RepoLookup,
+  Trending,
+  TrendingKind,
+  TrendingSince,
+  WatchStateResult,
+} from '../shared/schema.js';
+
+export type { CheckResult, RemoveWatchResult, RepoLookup } from '../shared/schema.js';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -26,29 +39,6 @@ async function readError(response: Response): Promise<string> {
   } catch {
     return `请求失败（${response.status}）`;
   }
-}
-
-export interface CheckResult {
-  checked: number;
-  error: string | null;
-}
-
-export interface RepoLookup {
-  repo: {
-    full_name: string;
-    description: string | null;
-    language: string | null;
-    stars: number;
-    avatar_url: string | null;
-    html_url: string;
-  };
-  latest: {
-    tag: string;
-    name: string | null;
-    published_at: string;
-    prerelease: boolean;
-    html_url: string;
-  } | null;
 }
 
 export function createApi(client: MountedApp) {
@@ -121,13 +111,18 @@ export function createApi(client: MountedApp) {
     lookup: (repo: string) =>
       readJson<RepoLookup>(`/api/lookup?repo=${encodeURIComponent(repo)}`, 'lookup_repo', { repo }),
     addWatch: (repo: string) => write<AddWatchResult>('/api/watches', 'POST', 'add_watch', { repo }),
-    removeWatch: (repo: string) => write<{ removed: string }>('/api/watches', 'DELETE', 'remove_watch', { repo }),
+    removeWatch: (repo: string) =>
+      write<RemoveWatchResult>('/api/watches', 'DELETE', 'remove_watch', { repo }),
     setPaused: (repo: string, paused: boolean) =>
-      write<{ repo: string; paused: boolean }>('/api/watches/state', 'POST', 'set_watch_state', { repo, paused }),
+      write<WatchStateResult>('/api/watches/state', 'POST', 'set_watch_state', { repo, paused }),
     check: () => write<CheckResult>('/api/check', 'POST', 'check_updates', {}),
     markRead: (releaseIds: number[]) =>
-      write<{ marked: number }>('/api/read', 'POST', 'mark_read', { release_ids: releaseIds }),
-    markAllRead: () => write<{ marked: number }>('/api/read', 'POST', 'mark_read', { all: true }),
+      write<ReadResult>('/api/read', 'POST', 'mark_read', { release_ids: releaseIds }),
+    markAllRead: () => write<ReadResult>('/api/read', 'POST', 'mark_read', { all: true }),
+    trending: (params: { kind: TrendingKind; since: TrendingSince; language: string }) => {
+      const query = new URLSearchParams(params).toString();
+      return readJson<Trending>(`/api/trending?${query}`, 'github_trending', params);
+    },
   };
 }
 

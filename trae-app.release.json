@@ -4,11 +4,11 @@
   "profile": {
     "name": "Github-Monitor",
     "summary": "持续监控 GitHub 仓库发版，新版本与更新日志第一时间送达。",
-    "description": "Github-Monitor 是一个安静的 GitHub 发版监控台。登录后添加你想关注的仓库（支持 owner/repo、仓库链接或 git 地址），后台会按固定节拍巡检 GitHub Releases；一旦出现新版本，监控面板会置顶该条更新并标记未读，你可以直接查看版本号、发布时间、更新日志摘要与 GitHub 原文链接，也可以在对话里让 TRAE 帮你查询未读更新、添加或暂停仓库。",
-    "tags": ["GitHub", "版本监控", "更新日志"],
+    "description": "Github-Monitor 是一个安静的 GitHub 发版监控台。登录后添加你想关注的仓库（支持 owner/repo、仓库链接或 git 地址），后台会按固定节拍巡检 GitHub Releases；一旦出现新版本，监控面板会置顶该条更新并标记未读，你可以直接查看版本号、发布时间、更新日志摘要与 GitHub 原文链接，也可以在对话里让 TRAE 帮你查询未读更新、添加或暂停仓库。内置的「趋势热榜」页面还能查看 GitHub 当前热门仓库与热门开发者，支持今日/本周/本月与编程语言筛选。",
+    "tags": ["GitHub", "版本监控", "更新日志", "开源热榜"],
     "category_ids": ["development_workflow"],
     "icon_ref": "appimg:app-images:52895cf048fee2d85a284a497063f63d66573d577682e1b999008f6d2b12faac:c562fdc1eae9069200ea2798.png",
-    "usage_guide": "1. 打开应用后使用 TRAE 一键登录，进入自己的监控工作区。\n2. 在「监控面板」右上角或右栏点击「添加仓库」，输入 owner/repo、GitHub 仓库链接或 git@ 地址，确认预览到的仓库与最新版本后开始监控。\n3. 后台会持续巡检，发现新版本时更新会置顶并带 NEW 标记，点「查看详情」可看完整更新日志与 GitHub 原文链接。\n4. 「版本动态」按时间线汇总全部发版记录，「我的仓库」可立即检查、暂停/恢复监控或移除仓库。\n5. 也可以在对话里直接说：帮我看看有哪些未读更新 / 添加监控 vercel/next.js / 暂停某个仓库的监控。"
+    "usage_guide": "1. 打开应用后使用 TRAE 一键登录，进入自己的监控工作区。\n2. 在「监控面板」右上角或右栏点击「添加仓库」，输入 owner/repo、GitHub 仓库链接或 git@ 地址，确认预览到的仓库与最新版本后开始监控。\n3. 后台会持续巡检，发现新版本时更新会置顶并带 NEW 标记，点「查看详情」可看完整更新日志与 GitHub 原文链接。\n4. 「版本动态」按时间线汇总全部发版记录，「我的仓库」可立即检查、暂停/恢复监控或移除仓库。\n5. 打开「趋势热榜」可查看 GitHub 热门仓库与热门开发者榜单，切换今日/本周/本月，并按编程语言筛选。\n6. 也可以在对话里直接说：帮我看看有哪些未读更新 / 添加监控 vercel/next.js / 今天 GitHub 上有什么热门项目。"
   },
   "package": {
     "descriptor_url": "/package/index.json"

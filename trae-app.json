@@ -5,8 +5,8 @@
   "display": {
     "name": "Github-Monitor",
     "summary": "持续监控 GitHub 仓库发版，新版本与更新日志第一时间送达。",
-    "description": "监控 GitHub 仓库发版与更新日志的 TRAE App。",
-    "tags": ["GitHub", "版本监控", "更新日志"]
+    "description": "监控 GitHub 仓库发版与更新日志，并查看 GitHub 仓库与开发者热榜的 TRAE App。",
+    "tags": ["GitHub", "版本监控", "更新日志", "开源热榜"]
   },
   "entry": {
     "has_global_ui": true

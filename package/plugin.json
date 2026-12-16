@@ -2,7 +2,7 @@
   "name": "github-monitor",
   "version": "0.1.0",
   "skills": "./skills/",
-  "description": "Monitor GitHub repositories and surface new releases with changelogs.",
+  "description": "Monitor GitHub repository releases with changelogs, and browse trending repositories and developers.",
   "author": {
     "name": "TRAE"
   },
@@ -13,9 +13,9 @@
       "ja": "Github-Monitor"
     },
     "description": {
-      "en": "Track GitHub repositories and read every new release with its changelog.",
-      "zh-cn": "持续监控 GitHub 仓库发版，第一时间查看新版本与更新日志。",
-      "ja": "GitHub リポジトリのリリースを監視し、更新ログをまとめて確認できます。"
+      "en": "Track GitHub repositories, read every new release with its changelog, and browse trending repositories and developers.",
+      "zh-cn": "持续监控 GitHub 仓库发版，第一时间查看新版本与更新日志，并浏览热门仓库与开发者榜单。",
+      "ja": "GitHub リポジトリのリリースを監視して更新ログを確認し、人気リポジトリや開発者ランキングも閲覧できます。"
     }
   }
 }
